@@ -9,23 +9,22 @@ from .db import query_df, get_conn
 
 app = Flask(__name__)
 
-# ✅ CORS مضبوط للـ Live Server (127.0.0.1:5500)
-CORS(
-    app,
-    resources={r"/api/*": {"origins": ["http://127.0.0.1:5500", "http://localhost:5500"]}},
-    methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
-)
+# --------------------------------------------------
+# CORS (Live Server + localhost)
+# --------------------------------------------------
+from flask_cors import CORS
 
-# (اختياري لكن مفيد) OPTIONS route باش نضمن preflight ينجح
+CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+# Ensure OPTIONS preflight always returns 200
 @app.route("/api/<path:_any>", methods=["OPTIONS"])
 def options_any(_any):
     return "", 200
 
 
-# -------------------------
+# --------------------------------------------------
 # Helpers
-# -------------------------
+# --------------------------------------------------
 def ok(data=None, **extra):
     payload = {"ok": True, "data": data}
     payload.update(extra)
@@ -35,14 +34,17 @@ def fail(message, code=400):
     return jsonify({"ok": False, "error": message}), code
 
 
+# --------------------------------------------------
+# Health
+# --------------------------------------------------
 @app.get("/api/health")
 def health():
     return ok({"status": "up"})
 
 
-# -------------------------
+# --------------------------------------------------
 # Reference lists
-# -------------------------
+# --------------------------------------------------
 @app.get("/api/departements")
 def departements():
     df = query_df("SELECT id_dept, nom FROM departements ORDER BY nom")
@@ -124,9 +126,9 @@ def sessions():
     return ok(df.to_dict(orient="records"))
 
 
-# -------------------------
-# Student schedule (grouped)
-# -------------------------
+# --------------------------------------------------
+# Student schedule (grouped by group label)
+# --------------------------------------------------
 @app.get("/api/schedule")
 def schedule():
     formation_id = request.args.get("formation_id", type=int)
@@ -172,14 +174,12 @@ def schedule():
             key = r["MergedGroups"]
             label = r["MergedGroups"].replace("+", " + ")
             group_type = "merged"
-
         elif r["SplitPart"]:
             # split_part: 1 => A, 2 => B
             part = "A" if r["SplitPart"] == 1 else "B" if r["SplitPart"] == 2 else str(r["SplitPart"])
             key = f"{r['GroupCode']}_{part}"
             label = f"{r['GroupCode']} (Part {part})"
             group_type = "split"
-
         else:
             key = r["GroupCode"]
             label = r["GroupCode"]
@@ -188,7 +188,6 @@ def schedule():
         if key not in groups:
             groups[key] = {"label": label, "type": group_type, "exams": []}
 
-        # avoid duplicates for merged exams
         sig = (r["Module"], r["exam_date"], r["Start"], r["End"], r["Room"])
         existing = {(e["module"], e["date"], e["start"], e["end"], e["room"]) for e in groups[key]["exams"]}
 
@@ -207,9 +206,9 @@ def schedule():
     return ok(groups)
 
 
-# -------------------------
+# --------------------------------------------------
 # Professors
-# -------------------------
+# --------------------------------------------------
 @app.get("/api/professeurs")
 def professeurs():
     df = query_df("""
@@ -229,48 +228,48 @@ def prof_schedule():
         return fail("prof_id, date_start, date_end are required (YYYY-MM-DD)")
 
     df = query_df("""
-        SELECT
-            pe.id_planning,
-            c.date                                   AS exam_date,
-            DATE_FORMAT(c.date, '%W, %M %d')         AS DateLabel,
-            TIME_FORMAT(c.heure_debut, '%H:%i')      AS Start,
-            TIME_FORMAT(c.heure_fin, '%H:%i')        AS End,
-            m.nom                                    AS Module,
-            e.duree_minutes                          AS Duration,
-            le.nom                                   AS Room,
-            le.type                                  AS Type,
-            le.batiment                              AS Building,
-            COALESCE(
-                pg.merged_groups,
-                CASE
-                    WHEN pg.split_part IS NULL THEN g.code_groupe
-                    ELSE CONCAT(
-                        g.code_groupe, ' (Part ',
-                        CASE pg.split_part WHEN 1 THEN 'A' WHEN 2 THEN 'B' ELSE pg.split_part END,
-                        ')'
-                    )
-                END
-            ) AS GroupLabel
-        FROM surveillances s
-        JOIN planning_examens pe ON pe.id_planning = s.id_planning
-        JOIN creneaux c          ON c.id_creneau = pe.id_creneau
-        JOIN examens e           ON e.id_examen = pe.id_examen
-        JOIN modules m           ON m.id_module = e.id_module
-        JOIN lieux_examen le     ON le.id_lieu = pe.id_lieu
-        JOIN planning_groupes pg ON pg.id_planning = pe.id_planning
-        JOIN groupes g           ON g.id_groupe = pg.id_groupe
-        WHERE s.id_prof = %s
-          AND c.date BETWEEN %s AND %s
-        GROUP BY pe.id_planning
-        ORDER BY c.date, c.heure_debut
-    """, params=[prof_id, date_start, date_end])
+    SELECT DISTINCT
+        pe.id_planning,
+        c.date                                   AS exam_date,
+        DATE_FORMAT(c.date, '%W, %M %d')         AS DateLabel,
+        TIME_FORMAT(c.heure_debut, '%H:%i')      AS Start,
+        TIME_FORMAT(c.heure_fin, '%H:%i')        AS End,
+        m.nom                                    AS Module,
+        e.duree_minutes                          AS Duration,
+        le.nom                                   AS Room,
+        le.type                                  AS Type,
+        le.batiment                              AS Building,
+        COALESCE(
+            pg.merged_groups,
+            CASE
+                WHEN pg.split_part IS NULL THEN g.code_groupe
+                ELSE CONCAT(
+                    g.code_groupe, ' (Part ',
+                    CASE pg.split_part WHEN 1 THEN 'A' WHEN 2 THEN 'B' ELSE pg.split_part END,
+                    ')'
+                )
+            END
+        ) AS GroupLabel
+    FROM surveillances s
+    JOIN planning_examens pe ON pe.id_planning = s.id_planning
+    JOIN creneaux c          ON c.id_creneau = pe.id_creneau
+    JOIN examens e           ON e.id_examen = pe.id_examen
+    JOIN modules m           ON m.id_module = e.id_module
+    JOIN lieux_examen le     ON le.id_lieu = pe.id_lieu
+    JOIN planning_groupes pg ON pg.id_planning = pe.id_planning
+    JOIN groupes g           ON g.id_groupe = pg.id_groupe
+    WHERE s.id_prof = %s
+      AND c.date BETWEEN %s AND %s
+    ORDER BY exam_date, Start
+""", params=[prof_id, date_start, date_end])
 
+   
     return ok(df.to_dict(orient="records"))
 
 
-# -------------------------
+# --------------------------------------------------
 # Manager actions
-# -------------------------
+# --------------------------------------------------
 @app.post("/api/periodes")
 def create_periode():
     body = request.get_json(silent=True) or {}
@@ -290,7 +289,6 @@ def create_periode():
         """, (d_start, d_end, description))
         period_id = cur.lastrowid
 
-        # Stored procedure
         cur.execute("CALL GenerateTimeSlotsForPeriod(%s)", (period_id,))
         conn.commit()
         return ok({"id_periode": period_id})
@@ -301,7 +299,6 @@ def create_periode():
 def generate_planning(pid: int):
     start = time.time()
 
-    # generate_assign.py موجود في جذر المشروع (one level up from api/)
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     script_path = os.path.join(project_root, "generate_assign.py")
 
@@ -377,9 +374,9 @@ def room_conflicts(pid: int):
     return ok(df.to_dict(orient="records"))
 
 
-# -------------------------
+# --------------------------------------------------
 # Student personal schedule
-# -------------------------
+# --------------------------------------------------
 @app.get("/api/student_schedule")
 def student_schedule():
     student_id = request.args.get("student_id", type=int)
@@ -426,9 +423,9 @@ def student_schedule():
     return ok(rows)
 
 
-# -------------------------
+# --------------------------------------------------
 # Vice dean dashboard
-# -------------------------
+# --------------------------------------------------
 @app.get("/api/dashboard/kpis")
 def dash_kpis():
     periode_id = request.args.get("periode_id", type=int)
@@ -438,12 +435,11 @@ def dash_kpis():
             SELECT COUNT(DISTINCT pe.id_planning) AS n
             FROM planning_examens pe
             JOIN creneaux c ON pe.id_creneau = c.id_creneau
-            WHERE (%s IS NULL OR c.id_periode = %s)
-        """, params=[periode_id, periode_id]).iloc[0]["n"]
+            WHERE c.id_periode = %s
+        """, params=[periode_id]).iloc[0]["n"]
 
         expected_data = query_df("""
-            SELECT 
-                SUM(CASE WHEN f.nom LIKE 'Licence%' THEN 4 ELSE 3 END) as expected
+            SELECT SUM(CASE WHEN f.nom LIKE 'Licence%' THEN 4 ELSE 3 END) as expected
             FROM modules m
             JOIN formations f ON m.id_formation = f.id_formation
         """)
@@ -454,23 +450,20 @@ def dash_kpis():
             FROM planning_groupes pg
             JOIN planning_examens pe ON pe.id_planning = pg.id_planning
             JOIN creneaux c ON pe.id_creneau = c.id_creneau
-            WHERE pg.merged_groups IS NOT NULL
-              AND (%s IS NULL OR c.id_periode = %s)
-        """, params=[periode_id, periode_id]).iloc[0]["n"]
+            WHERE pg.merged_groups IS NOT NULL AND c.id_periode = %s
+        """, params=[periode_id]).iloc[0]["n"]
 
         split_count = query_df("""
             SELECT COUNT(DISTINCT pg.id_planning) AS n
             FROM planning_groupes pg
             JOIN planning_examens pe ON pe.id_planning = pg.id_planning
             JOIN creneaux c ON pe.id_creneau = c.id_creneau
-            WHERE pg.split_part IS NOT NULL
-              AND (%s IS NULL OR c.id_periode = %s)
-        """, params=[periode_id, periode_id]).iloc[0]["n"]
-
+            WHERE pg.split_part IS NOT NULL AND c.id_periode = %s
+        """, params=[periode_id]).iloc[0]["n"]
     else:
         total_planned = query_df("SELECT COUNT(*) as n FROM planning_examens").iloc[0]["n"]
         merged_count = query_df("SELECT COUNT(DISTINCT id_planning) as n FROM planning_groupes WHERE merged_groups IS NOT NULL").iloc[0]["n"]
-        split_count = query_df("SELECT COUNT(DISTINCT id_groupe) as n FROM planning_groupes WHERE split_part IS NOT NULL").iloc[0]["n"]
+        split_count = query_df("SELECT COUNT(DISTINCT id_planning) as n FROM planning_groupes WHERE split_part IS NOT NULL").iloc[0]["n"]
         expected_slots = 0
 
     total_profs = query_df("SELECT COUNT(*) as n FROM professeurs").iloc[0]["n"]
@@ -578,11 +571,13 @@ def dash_prof_conflicts():
         JOIN creneaux c ON c.id_creneau = pe.id_creneau
         WHERE c.id_periode = %s
         GROUP BY p.id_prof, c.date, c.heure_debut
-        HAVING COUNT(DISTINCT pe.id_examen) > 1;
+        HAVING COUNT(DISTINCT pe.id_examen) > 1
     """, params=[periode_id])
 
     return ok(df.to_dict(orient="records"))
 
 
 if __name__ == "__main__":
+    # Debug: make sure you're running the correct file
+    print("RUNNING API FROM:", __file__)
     app.run(host="0.0.0.0", port=5000, debug=True)
